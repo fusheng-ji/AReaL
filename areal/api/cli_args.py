@@ -1059,6 +1059,25 @@ class MegatronEngineConfig:
     # It is recommended to set this option to True for RL training on MoE models for stability.
     use_deterministic_algorithms: bool = False
 
+    # Numerics backend
+    numerics_backend: str | None = field(
+        default=None,
+        metadata={
+            "help": "Optional numerics backend that adjusts the transformer config "
+            "before the model is built, checks the built model, and may replace the "
+            "LM-head log-probability function. Either an entry point name in the "
+            "'areal.megatron_numerics_backends' group or an import path "
+            "'module:attr'. None disables it and leaves behavior unchanged.",
+        },
+    )
+    numerics_options: dict[str, Any] = field(
+        default_factory=dict,
+        metadata={
+            "help": "Options passed to the numerics backend factory. "
+            "Requires numerics_backend.",
+        },
+    )
+
     # Gradient checkpointing options, only effective when gradient_checkpointing=True
     recompute_granularity: str | None = "full"
     recompute_method: str | None = "uniform"
@@ -1293,6 +1312,15 @@ class MegatronEngineConfig:
             raise ValueError(
                 "megatron.async_save is not supported with "
                 "megatron.cpu_staged_offload.enabled=true"
+            )
+        if self.numerics_backend is not None and not self.numerics_backend.strip():
+            raise ValueError(
+                "megatron.numerics_backend must be a non-empty name or import path; "
+                "use null to disable it"
+            )
+        if self.numerics_options and self.numerics_backend is None:
+            raise ValueError(
+                "megatron.numerics_options requires megatron.numerics_backend"
             )
         if self.enable_mtp_training and not self.enable_mtp:
             raise ValueError("enable_mtp_training requires enable_mtp=True")

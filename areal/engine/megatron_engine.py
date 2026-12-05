@@ -105,6 +105,11 @@ from areal.engine.megatron_utils.megatron import (
     remove_padding,
 )
 from areal.engine.megatron_utils.megatron_lora import get_vllm_lora_target_modules
+from areal.engine.megatron_utils.numerics_backend import (
+    configure_tf_config,
+    finalize_model,
+    load_numerics_backend,
+)
 from areal.engine.megatron_utils.packed_context_parallel import (
     _VLM_FORWARD_KEYS,
     _is_multi_modal_payload_key,
@@ -414,6 +419,8 @@ class MegatronEngine(TrainEngine):
         self.device = None
         self.optimizer_config = config.optimizer
         self.mcore_config = config.megatron
+        self.numerics_backend = None
+        self._lm_head_logprobs_fn = None
         self.parallel_strategy = None
         self.optimizer = None
         self.lr_scheduler = None
@@ -604,6 +611,9 @@ class MegatronEngine(TrainEngine):
             )
 
         self.tokenizer = load_hf_tokenizer(self.config.path)
+        self.numerics_backend = load_numerics_backend(
+            self.mcore_config.numerics_backend, self.mcore_config.numerics_options
+        )
 
         with patch_bridge_for_tree_training(
             self.enable_tree_training and self.bridge_cls == "mbridge"
@@ -626,6 +636,12 @@ class MegatronEngine(TrainEngine):
             # such as loss fusions.
             if self.mcore_config.use_deterministic_algorithms:
                 set_deterministic_algorithms(self.tf_config, prebuild=True)
+
+            # Like the deterministic setup above, a numerics backend must adjust
+            # the config before modules copy its flags at construction time.
+            self.tf_config = configure_tf_config(
+                self.numerics_backend, self, self.tf_config
+            )
 
             self.is_vision_model = is_valid_vision_model(self.hf_config.model_type)
             self.sequence_packing_mode = resolve_sequence_packing_mode(
@@ -727,6 +743,9 @@ class MegatronEngine(TrainEngine):
                         )
 
         self.model = _MegatronModelList(models)
+        self._lm_head_logprobs_fn = finalize_model(
+            self.numerics_backend, self, models, chunked_lm_head_logprobs_entropy
+        )
         _warn_if_areal_lm_head_entropy_is_nondifferentiable(
             self.logger,
             global_rank=self.rank,
@@ -2204,7 +2223,10 @@ class MegatronEngine(TrainEngine):
                     if gpt_model.config.use_mup
                     else 1.0
                 )
-                output = chunked_lm_head_logprobs_entropy(
+                lm_head_logprobs_fn = (
+                    self._lm_head_logprobs_fn or chunked_lm_head_logprobs_entropy
+                )
+                output = lm_head_logprobs_fn(
                     output_layer,
                     output,
                     output_weight,
