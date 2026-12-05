@@ -733,6 +733,7 @@ https://docs.vllm.ai/en/stable/api/index.html for detailed documentation.
 | `max_lora_rank`                | integer                | `16`                                                                | -                                                                                       |
 | `max_loras`                    | integer                | `8`                                                                 | -                                                                                       |
 | `lora_modules`                 | list of string \| None | `None`                                                              | -                                                                                       |
+| `extra_args`                   | `dict`                 | `{}`                                                                | Extra vLLM server arguments without a dedicated field. Dict values are passed as JSON.  |
 
 (section-train-dataset)=
 

@@ -2564,6 +2564,30 @@ def get_py_cmd(module: str, args: dict[str, Any]):
     return cmd
 
 
+def _merge_vllm_extra_args(args: dict[str, Any], extra_args: dict[str, Any]) -> None:
+    """Merge ``vLLMConfig.extra_args`` into server args built by AReaL.
+
+    Keys are normalized to underscores (``get_py_cmd`` turns them back into
+    dashed flags). Keys that AReaL already sets are rejected so a user cannot
+    silently override them. Dict values become JSON strings, as vLLM expects
+    for options such as ``--compilation-config``.
+    """
+    for raw_key, value in extra_args.items():
+        key = str(raw_key).strip().lstrip("-").replace("-", "_")
+        if not key:
+            raise ValueError(f"vllm.extra_args has an empty key: {raw_key!r}")
+        if key in args:
+            raise ValueError(
+                f"vllm.extra_args key {raw_key!r} conflicts with an argument AReaL "
+                f"already sets ({key!r}); use the dedicated vllm config field instead"
+            )
+        if isinstance(value, dict):
+            value = json.dumps(value)
+        elif isinstance(value, (list, tuple)):
+            value = [json.dumps(v) if isinstance(v, dict) else v for v in value]
+        args[key] = value
+
+
 @dataclass
 class vLLMConfig:
     """Configuration for vLLM runtime. Refer to:
@@ -2618,6 +2642,19 @@ class vLLMConfig:
     max_lora_rank: int = 16  # vllm's default
     max_loras: int = 8  # override default
     lora_modules: list[str] | None = None  # lora_modules is automatically filled
+    # Extra vLLM server arguments, e.g.
+    # {"compilation_config": {"cudagraph_mode": "FULL_DECODE_ONLY"}}.
+    # Keys are vLLM argument names (dashes or underscores) and must not repeat an
+    # argument AReaL already sets. True becomes a bare flag; False or None omits
+    # the argument. For server environment variables, use the rollout
+    # scheduling_spec env_vars.
+    extra_args: dict[str, Any] = field(
+        default_factory=dict,
+        metadata={
+            "help": "Extra vLLM server arguments without a dedicated field. "
+            "Dict values are passed as JSON.",
+        },
+    )
 
     @staticmethod
     def build_args(
@@ -2631,6 +2668,7 @@ class vLLMConfig:
         node_rank: int = 0,
     ):
         args: dict = conf_as_dict(vllm_config)
+        extra_args = args.pop("extra_args", None) or {}
         args = dict(
             # Model and tokenizer
             tokenizer=vllm_config.model,
@@ -2656,6 +2694,7 @@ class vLLMConfig:
                 args["master_port"] = str(master_port)
             if node_rank > 0:
                 args["headless"] = True
+        _merge_vllm_extra_args(args, extra_args)
         return args
 
     @staticmethod
