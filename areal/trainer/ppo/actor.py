@@ -39,6 +39,7 @@ from areal.trainer.ppo.loss_reduction import (
 from areal.trainer.ppo.stats import (
     infer_token_denominator,
     log_arena_stream_training_counts,
+    log_rollout_train_consistency_stats,
 )
 from areal.utils import logging, stats_tracker
 from areal.utils.constants import (
@@ -349,6 +350,29 @@ class PPOActor:
                     rollout_train_logp_abs_diff=delta.abs(),
                     rollout_train_logp_sq_diff=delta.square(),
                 )
+
+        versions = data.get("versions")
+        if torch.is_tensor(versions):
+            versions = torch.roll(versions, shifts=-1, dims=-1).to(train_logp.device)
+            if versions.shape[-1] > 0:
+                versions[..., -1] = -1
+            if versions.shape != loss_mask.shape:
+                logger.warning(
+                    "Skipping the version split of rollout/train consistency metrics "
+                    f"due to shape mismatch: versions={tuple(versions.shape)}, "
+                    f"loss_mask={tuple(loss_mask.shape)}."
+                )
+                versions = None
+        else:
+            versions = None
+        get_version = getattr(self.engine, "get_version", None)
+        log_rollout_train_consistency_stats(
+            train_logp,
+            rollout_logp,
+            loss_mask,
+            versions=versions,
+            current_version=get_version() if callable(get_version) else None,
+        )
 
     def aggregate_mopd_targets(
         self,

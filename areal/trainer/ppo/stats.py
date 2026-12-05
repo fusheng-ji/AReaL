@@ -118,6 +118,131 @@ def log_train_inference_stats(
             )
 
 
+# Cumulative |train logp - rollout logp| thresholds. Fixed values keep metric
+# keys and the cross-worker reduction identical on every rank, and the
+# fractions form an empirical CDF from which percentiles can be read.
+_LOGP_ABS_DIFF_THRESHOLDS = (
+    ("0", 0.0),
+    ("1e_6", 1e-6),
+    ("1e_4", 1e-4),
+    ("1e_2", 1e-2),
+    ("1", 1.0),
+)
+
+
+def _rows(value: torch.Tensor) -> torch.Tensor:
+    return value.unsqueeze(0) if value.ndim == 1 else value
+
+
+def rollout_train_version_masks(
+    versions: torch.Tensor,
+    current_version: int,
+    mask: torch.Tensor,
+) -> dict[str, torch.Tensor]:
+    """Split supervised tokens by the policy version that generated them.
+
+    ``versions`` is next-token aligned, with negative values for tokens that
+    were not generated (prompts, padding). Only ``same_version`` tokens compare
+    two log-probabilities from identical weights; ``stale`` tokens also include
+    genuine policy change. ``mixed_seq_same_version`` are same-version tokens in
+    sequences that span several versions, i.e. generation was interrupted by a
+    weight update and resumed.
+    """
+    versions = versions.to(device=mask.device, dtype=torch.int64)
+    generated = mask & (versions >= 0)
+    same = generated & (versions == int(current_version))
+    stale = generated & (versions < int(current_version))
+    rows_generated = _rows(generated)
+    rows_versions = _rows(versions)
+    high = torch.where(rows_generated, rows_versions, torch.iinfo(torch.int64).min)
+    low = torch.where(rows_generated, rows_versions, torch.iinfo(torch.int64).max)
+    mixed_rows = rows_generated.any(dim=-1) & (high.amax(dim=-1) > low.amin(dim=-1))
+    mixed = (rows_generated & mixed_rows.unsqueeze(-1)).reshape(generated.shape)
+    return {
+        "same_version": same,
+        "stale": stale,
+        "mixed_seq_same_version": same & mixed,
+    }
+
+
+def log_rollout_train_consistency_stats(
+    train_logp: torch.Tensor,
+    rollout_logp: torch.Tensor,
+    mask: torch.Tensor,
+    versions: torch.Tensor | None = None,
+    current_version: int | None = None,
+) -> None:
+    """Log exact train/rollout log-probability agreement, split by policy version.
+
+    All inputs use next-token alignment. ``mismatch_tokens`` counts tokens whose
+    log-probabilities differ at all (``!=``, not a tolerance), so it measures
+    bitwise agreement between the training and rollout engines. In asynchronous
+    training only ``same_version`` tokens are expected to agree; ``stale`` tokens
+    also include policy change. Without ``versions`` only totals are logged.
+
+    Every key is recorded on every call, including empty splits, so that the
+    collective cross-worker reduction sees the same keys on every rank.
+    """
+    if train_logp.shape != rollout_logp.shape or train_logp.shape != mask.shape:
+        raise ValueError("Trainer logprobs, rollout logprobs, and mask must match")
+    mask = mask.bool()
+    delta = train_logp.detach().double() - rollout_logp.detach().double()
+    finite = torch.isfinite(delta)
+    abs_delta = torch.where(finite, delta.abs(), 0.0)
+    ratio_dev = torch.where(finite, delta.expm1().abs(), 0.0)
+    finite_ratio = finite & torch.isfinite(ratio_dev)
+    ones = torch.ones_like(delta)
+    # NaN != 0, so non-finite tokens also count as mismatches.
+    mismatch = (delta != 0).double()
+
+    splits: dict[str, torch.Tensor] = {"": mask}
+    if versions is not None and current_version is not None:
+        if versions.shape != mask.shape:
+            raise ValueError("versions must match the logprob shape")
+        splits.update(rollout_train_version_masks(versions, current_version, mask))
+
+    with stats_tracker.scope("compute_logp"):
+        with stats_tracker.scope("consistency"):
+            stats_tracker.stat_compact(
+                mask,
+                ReduceType.SUM,
+                n_valid_tokens=ones,
+                mismatch_tokens=mismatch,
+                nonfinite_tokens=(~finite).double(),
+            )
+            for name, split in splits.items():
+                prefix = f"{name}_" if name else ""
+                if name:
+                    stats_tracker.stat_compact(
+                        split,
+                        ReduceType.SUM,
+                        **{
+                            f"n_{name}_tokens": ones,
+                            f"{name}_mismatch_tokens": mismatch,
+                        },
+                    )
+                stats_tracker.stat_compact(
+                    split & finite,
+                    ReduceType.AVG_MIN_MAX,
+                    **{f"{prefix}logp_abs_diff": abs_delta},
+                )
+                stats_tracker.stat_compact(
+                    split & finite_ratio,
+                    ReduceType.AVG_MIN_MAX,
+                    **{f"{prefix}importance_ratio_abs_dev": ratio_dev},
+                )
+                stats_tracker.stat_compact(
+                    split & finite,
+                    ReduceType.AVG,
+                    **{
+                        f"{prefix}logp_abs_diff_le_{tag}_fraction": (
+                            abs_delta <= threshold
+                        ).double()
+                        for tag, threshold in _LOGP_ABS_DIFF_THRESHOLDS
+                    },
+                )
+
+
 def infer_token_denominator(
     input_data: dict[str, Any],
     fallback: torch.Tensor,
