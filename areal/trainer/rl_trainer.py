@@ -1705,9 +1705,7 @@ class PPOTrainer:
         # Determine engine class and server args based on backend
         rollout_backend = self.rollout_alloc.backend
         if rollout_backend == "sglang":
-            if self.config.rollout.return_routed_experts:
-                self.config.sglang.enable_return_routed_experts = True
-                self.config.actor.megatron.enable_router_replay = True
+            self._enable_r3_capture(rollout_backend)
             if lora_path is not None and self.config.actor.use_lora:
                 self.config.sglang.lora_paths = [
                     f"{self.config.gconfig.lora_name}-v0={lora_path}"
@@ -1729,10 +1727,7 @@ class PPOTrainer:
                 # rather than an optional inference tuning flag.
                 server_args["enable_memory_saver"] = True
         elif rollout_backend == "vllm":
-            if self.config.rollout.return_routed_experts:
-                raise ValueError(
-                    "return_routed_experts is not supported with vLLM backend. Please disable return_routed_experts or switch to SGLang backend."
-                )
+            self._enable_r3_capture(rollout_backend)
             if lora_path is not None and self.config.actor.use_lora:
                 self.config.vllm.lora_modules = [
                     f"{self.config.gconfig.lora_name}-v0={lora_path}"
@@ -2162,6 +2157,16 @@ class PPOTrainer:
         updated.setdefault("r3_topk", r3_config.topk)
         return updated
 
+    def _enable_r3_capture(self, rollout_backend: str) -> None:
+        """R3: capture routes in the rollout server, replay them in the actor."""
+        if not self.config.rollout.return_routed_experts:
+            return
+        server_cfg = {"sglang": self.config.sglang, "vllm": self.config.vllm}[
+            rollout_backend
+        ]
+        server_cfg.enable_return_routed_experts = True
+        self.config.actor.megatron.enable_router_replay = True
+
     def _validate_cfg(self):
         """validate config for incompatible settings before weight initialization, to avoid wasted resources on spawning workers and loading models."""
         rollout_backend = self.rollout_alloc.backend
@@ -2203,11 +2208,6 @@ class PPOTrainer:
                     f"got {rollout_backend!r}."
                 )
 
-        if rollout_backend == "vllm" and self.config.rollout.return_routed_experts:
-            raise ValueError(
-                "return_routed_experts is only supported with SGLang backend. "
-                "Please disable return_routed_experts or switch to SGLang backend."
-            )
         if self.config.rollout.return_routed_experts and actor_backend != "megatron":
             raise ValueError(
                 "return_routed_experts requires actor.backend='megatron' because "

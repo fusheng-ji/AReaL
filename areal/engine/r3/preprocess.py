@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import io
 from collections.abc import Sequence
 
 import numpy as np
@@ -61,6 +62,49 @@ def decode_sglang_routed_experts(
             num_sgl_tokens=num_sgl_tokens,
         )
     return flat.reshape(num_sgl_tokens, -1)
+
+
+def decode_vllm_routed_experts(
+    raw_routed_experts: str,
+    *,
+    prompt_tokens: int,
+    completion_tokens: int,
+    source: str,
+) -> np.ndarray:
+    """Decode vLLM's base64 ``.npy`` routed_experts into int32 ``[tokens, flat_dim]``.
+
+    vLLM sends ``(prompt + completion - 1, num_layers, top_k)``: the last sampled
+    token has not been forwarded, so it has no route (the same row count as SGLang).
+    The dtype may be uint8, uint16 or int32.
+    """
+
+    num_tokens = int(prompt_tokens) + int(completion_tokens) - 1
+    try:
+        decoded = pybase64.b64decode(raw_routed_experts.encode("ascii"))
+        arr = np.load(io.BytesIO(decoded), allow_pickle=False)
+    except Exception as exc:
+        raise r3_error(
+            "Failed to decode vLLM routed_experts",
+            source=source,
+            prompt_tokens=prompt_tokens,
+            completion_tokens=completion_tokens,
+        ) from exc
+    if arr.ndim != 3 or not np.issubdtype(arr.dtype, np.integer):
+        raise r3_error(
+            "vLLM routed_experts must be an integer [tokens, layers, top_k] array",
+            source=source,
+            shape=arr.shape,
+            dtype=arr.dtype,
+        )
+    if arr.shape[0] != num_tokens:
+        raise r3_error(
+            "vLLM routed_experts row count does not match prompt + completion - 1",
+            source=source,
+            rows=arr.shape[0],
+            prompt_tokens=prompt_tokens,
+            completion_tokens=completion_tokens,
+        )
+    return np.ascontiguousarray(arr.reshape(arr.shape[0], -1), dtype=np.int32)
 
 
 def _reshape_routed_experts(

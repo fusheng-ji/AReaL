@@ -394,6 +394,13 @@ if __name__ == "__main__":
     # Patch build_app so run_server uses our version
     _api_server_module.build_app = _areal_build_app
 
+    # R3: return routed experts from /v1/completions on vLLM without the field.
+    from areal.engine.vllm_ext.routed_experts import (
+        install_completion_routed_experts_patch,
+    )
+
+    install_completion_routed_experts_patch()
+
     cli_env_setup()
     parser = FlexibleArgumentParser(
         description="vLLM OpenAI-Compatible RESTful API server."

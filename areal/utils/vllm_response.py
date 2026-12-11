@@ -38,15 +38,47 @@ def parse_vllm_generation_response(
                 "evidence is required."
             )
 
+    routed_experts = _parse_routed_experts(response, meta_info)
+
     if stop_reason == "abort" and len(output_tokens) == 0:
         return HttpGenerationResult(
             output_tokens=[],
             output_logprobs=[],
             stop_reason=stop_reason,
+            routed_experts=routed_experts,
         )
 
     return HttpGenerationResult(
         output_tokens=output_tokens,
         output_logprobs=output_logprobs,
         stop_reason=stop_reason,
+        routed_experts=routed_experts,
+    )
+
+
+def _parse_routed_experts(response: dict[str, Any], choice: dict[str, Any]):
+    """Routes of a vLLM completion choice (``enable_return_routed_experts``), or None.
+
+    Newer vLLM (e.g. 0.30) returns ``choices[i].routed_experts`` natively; on vLLM
+    without the field (e.g. 0.19.1) AReaL's vLLM server adds it in the same format
+    (see ``areal.engine.vllm_ext.routed_experts``).
+    """
+
+    raw = choice.get("routed_experts")
+    if raw is None:
+        return None
+    from areal.engine.r3.asserts import r3_error
+    from areal.engine.r3.preprocess import decode_vllm_routed_experts
+
+    usage = response.get("usage") or {}
+    if "prompt_tokens" not in usage or "completion_tokens" not in usage:
+        raise r3_error(
+            "vLLM response has routed_experts but no token usage",
+            source="vLLM completion",
+        )
+    return decode_vllm_routed_experts(
+        raw,
+        prompt_tokens=usage["prompt_tokens"],
+        completion_tokens=usage["completion_tokens"],
+        source="vLLM completion",
     )

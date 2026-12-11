@@ -1367,7 +1367,8 @@ class RemoteInfEngine(InferenceEngine):
             ):
                 if stop_reason != "abort":  # Only validate for successful generations
                     raise RuntimeError(
-                        "Requested return_routed_experts=True but received None from SGLang. "
+                        "Requested return_routed_experts=True but the inference server "
+                        "returned None. "
                         "This usually means the model is not a MoE (Mixture of Experts) model. "
                         "Please use a MoE model to get routed_experts information."
                     )
@@ -1390,7 +1391,7 @@ class RemoteInfEngine(InferenceEngine):
             accumulated_versions.extend(
                 [request_version] * len(gen_result.output_tokens)
             )
-            # Accumulate routed_experts for MoE models. SGLang returns routing
+            # Accumulate routed_experts for MoE models. SGLang and vLLM return routing
             # for the full request prefix on abort/resubmit, so keep already
             # accepted rows and append only the newly covered suffix.
             if gen_result.routed_experts is not None:
@@ -1400,7 +1401,7 @@ class RemoteInfEngine(InferenceEngine):
                     consumed_rows = final_routed_experts.shape[0]
                     if gen_result.routed_experts.shape[0] < consumed_rows:
                         raise RuntimeError(
-                            "SGLang routed_experts for a resubmitted request is "
+                            "routed_experts for a resubmitted request is "
                             "shorter than the previously accumulated routing rows: "
                             f"new_shape={gen_result.routed_experts.shape}, "
                             f"accumulated_shape={final_routed_experts.shape}."

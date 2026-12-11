@@ -2613,6 +2613,9 @@ class vLLMConfig:
             "choices": ["triton", "flashinfer"],
         },
     )
+    # R3: record each token's routed experts (vLLM --enable-return-routed-experts).
+    # Set automatically when rollout.return_routed_experts is on.
+    enable_return_routed_experts: bool = False
     # lora
     enable_lora: bool = False
     max_lora_rank: int = 16  # vllm's default
