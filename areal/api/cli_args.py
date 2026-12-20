@@ -2564,27 +2564,65 @@ def get_py_cmd(module: str, args: dict[str, Any]):
     return cmd
 
 
+# Keys overwritten by launchers after vLLMConfig.build_args() returns
+# (RemoteInfEngine.launch_server sets host/port; v2 InferenceServiceController
+# also sets nnodes/node_rank/dist_init_addr).
+_VLLM_LAUNCHER_OWNED_ARGS = frozenset(
+    {"host", "port", "nnodes", "node_rank", "dist_init_addr"}
+)
+
+
 def _merge_vllm_extra_args(args: dict[str, Any], extra_args: dict[str, Any]) -> None:
     """Merge ``vLLMConfig.extra_args`` into server args built by AReaL.
 
     Keys are normalized to underscores (``get_py_cmd`` turns them back into
-    dashed flags). Keys that AReaL already sets are rejected so a user cannot
-    silently override them. Dict values become JSON strings, as vLLM expects
-    for options such as ``--compilation-config``.
+    dashed flags). Keys owned by AReaL launchers or already set by AReaL
+    (including ``no_*`` negated counterparts) are rejected so a user cannot
+    silently override or get overwritten by them. ``False`` values are rejected
+    instead of being silently dropped by ``get_py_cmd``. Dict values become
+    JSON strings, as vLLM expects for options such as ``--compilation-config``.
     """
+    areal_keys = set(args)
+    seen_extra: set[str] = set()
     for raw_key, value in extra_args.items():
         key = str(raw_key).strip().lstrip("-").replace("-", "_")
         if not key:
             raise ValueError(f"vllm.extra_args has an empty key: {raw_key!r}")
-        if key in args:
+        if key in _VLLM_LAUNCHER_OWNED_ARGS:
+            raise ValueError(
+                f"vllm.extra_args key {raw_key!r} is owned by the AReaL launcher "
+                f"({key!r}) and cannot be set in extra_args"
+            )
+        negated_key = key[3:] if key.startswith("no_") else f"no_{key}"
+        if key in areal_keys or negated_key in areal_keys:
+            conflict = key if key in areal_keys else negated_key
             raise ValueError(
                 f"vllm.extra_args key {raw_key!r} conflicts with an argument AReaL "
-                f"already sets ({key!r}); use the dedicated vllm config field instead"
+                f"already sets ({conflict!r}); use the dedicated vllm config field "
+                "instead"
+            )
+        if key in seen_extra or negated_key in seen_extra:
+            conflict = key if key in seen_extra else negated_key
+            raise ValueError(
+                f"vllm.extra_args key {raw_key!r} conflicts with another extra_args "
+                f"key ({conflict!r})"
+            )
+        if value is False:
+            if key.startswith("no_") and negated_key:
+                suggestion = f"omit {raw_key!r} or pass {negated_key!r}: True"
+            elif key.startswith("no_"):
+                suggestion = f"omit {raw_key!r}"
+            else:
+                suggestion = f"pass {negated_key!r}: True"
+            raise ValueError(
+                f"vllm.extra_args key {raw_key!r} cannot be False because False "
+                f"flags are omitted by get_py_cmd; {suggestion} instead"
             )
         if isinstance(value, dict):
             value = json.dumps(value)
         elif isinstance(value, (list, tuple)):
             value = [json.dumps(v) if isinstance(v, dict) else v for v in value]
+        seen_extra.add(key)
         args[key] = value
 
 
@@ -2644,10 +2682,11 @@ class vLLMConfig:
     lora_modules: list[str] | None = None  # lora_modules is automatically filled
     # Extra vLLM server arguments, e.g.
     # {"compilation_config": {"cudagraph_mode": "FULL_DECODE_ONLY"}}.
-    # Keys are vLLM argument names (dashes or underscores) and must not repeat an
-    # argument AReaL already sets. True becomes a bare flag; False or None omits
-    # the argument. For server environment variables, use the rollout
-    # scheduling_spec env_vars.
+    # Keys are vLLM argument names (dashes or underscores) and must not conflict
+    # with arguments AReaL or its launchers set (including enable_*/no_enable_*
+    # pairs). True becomes a bare flag; False is rejected (pass no_<key>: True
+    # instead); None omits the argument. For server environment variables, use
+    # the rollout scheduling_spec env_vars.
     extra_args: dict[str, Any] = field(
         default_factory=dict,
         metadata={

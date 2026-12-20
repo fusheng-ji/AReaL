@@ -65,7 +65,7 @@ def test_bool_none_and_list_values():
         model="test-model",
         extra_args={
             "disable_log_stats": True,
-            "enable_expert_parallel": False,
+            "no_enable_expert_parallel": True,
             "kv_transfer_config": None,
             "allowed_local_media_path": ["/data/a", "/data/b"],
         },
@@ -74,10 +74,26 @@ def test_bool_none_and_list_values():
 
     assert "--disable-log-stats" in cmd
     assert cmd[cmd.index("--disable-log-stats") + 1].startswith("--")
-    assert "--enable-expert-parallel" not in cmd
+    assert "--no-enable-expert-parallel" in cmd
     assert "--kv-transfer-config" not in cmd
     start = cmd.index("--allowed-local-media-path")
     assert cmd[start + 1 : start + 3] == ["/data/a", "/data/b"]
+
+
+def test_false_boolean_values_are_rejected():
+    cfg = vLLMConfig(
+        model="test-model",
+        extra_args={"enable_expert_parallel": False},
+    )
+    with pytest.raises(ValueError, match="no_enable_expert_parallel"):
+        vLLMConfig.build_args(cfg, tp_size=4, pp_size=1)
+
+    negated_cfg = vLLMConfig(
+        model="test-model",
+        extra_args={"no_enable_expert_parallel": False},
+    )
+    with pytest.raises(ValueError, match="enable_expert_parallel"):
+        vLLMConfig.build_args(negated_cfg, tp_size=4, pp_size=1)
 
 
 @pytest.mark.parametrize(
@@ -87,9 +103,8 @@ def test_bool_none_and_list_values():
         ("model", {}),
         ("enforce_eager", {}),
         ("tokenizer", {}),
-        ("port", {"port": 8000}),
-        ("host", {"host": "0.0.0.0"}),
-        ("node_rank", {"n_nodes": 2, "node_rank": 1}),
+        ("master_addr", {"n_nodes": 2, "dist_init_addr": "127.0.0.1:29500"}),
+        ("headless", {"n_nodes": 2, "node_rank": 1}),
     ],
 )
 def test_keys_that_areal_sets_are_rejected(key, kwargs):
@@ -99,10 +114,65 @@ def test_keys_that_areal_sets_are_rejected(key, kwargs):
         vLLMConfig.build_args(cfg, tp_size=4, pp_size=1, **kwargs)
 
 
-def test_port_is_allowed_when_areal_does_not_set_it():
-    cmd = _cmd(vLLMConfig(model="test-model", extra_args={"port": 9000}))
+@pytest.mark.parametrize(
+    ("cfg_kwargs", "extra_key", "extra_value"),
+    [
+        ({}, "enable_prefix_caching", True),
+        ({}, "--enable-prefix-caching", True),
+        ({}, "no_enable_prefix_caching", True),
+        ({"no_enable_prefix_caching": False}, "enable_prefix_caching", True),
+        ({"no_enable_prefix_caching": False}, "no_enable_prefix_caching", True),
+        ({}, "enable_chunked_prefill", True),
+        ({}, "enable_chunked_prefill", False),
+        ({}, "--enable-chunked-prefill", True),
+        ({}, "no_enable_chunked_prefill", True),
+        ({"no_enable_chunked_prefill": True}, "enable_chunked_prefill", True),
+        ({"no_enable_chunked_prefill": True}, "no_enable_chunked_prefill", True),
+        ({}, "no_enable_sleep_mode", True),
+        ({"enable_sleep_mode": True}, "no_enable_sleep_mode", True),
+        ({}, "no_enable_lora", True),
+    ],
+)
+def test_negated_boolean_conflicts_are_rejected(cfg_kwargs, extra_key, extra_value):
+    cfg = vLLMConfig(
+        model="test-model",
+        **cfg_kwargs,
+        extra_args={extra_key: extra_value},
+    )
 
-    assert _flag_value(cmd, "--port") == "9000"
+    with pytest.raises(ValueError, match="conflicts with an argument AReaL"):
+        vLLMConfig.build_args(cfg, tp_size=4, pp_size=1)
+
+
+def test_conflicting_keys_within_extra_args_are_rejected():
+    cfg = vLLMConfig(
+        model="test-model",
+        extra_args={"enable_expert_parallel": True, "no_enable_expert_parallel": True},
+    )
+
+    with pytest.raises(ValueError, match="conflicts with another extra_args key"):
+        vLLMConfig.build_args(cfg, tp_size=4, pp_size=1)
+
+
+@pytest.mark.parametrize(
+    ("key", "value"),
+    [
+        ("host", "0.0.0.0"),
+        ("--host", "0.0.0.0"),
+        ("port", 9000),
+        ("--port", 9000),
+        ("nnodes", 2),
+        ("node_rank", 1),
+        ("node-rank", 1),
+        ("dist_init_addr", "127.0.0.1:29500"),
+        ("dist-init-addr", "127.0.0.1:29500"),
+    ],
+)
+def test_launcher_owned_keys_are_always_rejected(key, value):
+    cfg = vLLMConfig(model="test-model", extra_args={key: value})
+
+    with pytest.raises(ValueError, match="owned by the AReaL launcher"):
+        vLLMConfig.build_args(cfg, tp_size=4, pp_size=1)
 
 
 @pytest.mark.parametrize("key", ["", "--", "  "])
